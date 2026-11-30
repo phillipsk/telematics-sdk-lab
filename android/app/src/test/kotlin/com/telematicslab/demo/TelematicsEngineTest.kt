@@ -790,4 +790,45 @@ class TelematicsEngineTest {
         assertEquals("Return Drive [S20]", parsed[0].tripLabel)
         assertEquals("CAR", parsed[0].transportMode)
     }
+
+    @Test
+    fun `location speed arbitrator never overrides valid zero doppler speed with indoor jump`() {
+        val arb = LocationSpeedArbitrator()
+        val t0 = 2_000_000L
+        val fix1 = arb.evaluateFix(t0, "fused", 37.7749, -122.4194, 9.9f, hasSpeed = true, reportedSpeedMps = 0.0f)
+        assertEquals(0f, fix1!!, 0.01f)
+
+        // Indoor 18m coordinate jump with valid Doppler 0.0 m/s stays 0.0 mph
+        val fix2 = arb.evaluateFix(t0 + 1_000L, "fused", 37.77506, -122.4194, 9.9f, hasSpeed = true, reportedSpeedMps = 0.0f)
+        assertEquals(0f, fix2!!, 0.01f)
+    }
+
+    @Test
+    fun `trip state machine resetTransitionsForNewTrip retains only opening recording transition`() {
+        val fsm = TripStateMachine()
+        fsm.manualStart(1_000L)
+        fsm.manualStop(5_000L)
+        fsm.markFinalized(6_000L)
+        assertEquals(3, fsm.getTransitions().size)
+
+        fsm.manualStart(10_000L)
+        fsm.resetTransitionsForNewTrip()
+        assertEquals(1, fsm.getTransitions().size)
+        assertEquals(TripState.RECORDING, fsm.getTransitions().first().to)
+    }
+
+    @Test
+    fun `event detector suppresses harsh cornering during high-gyro loose phone tumble`() {
+        val detector = DrivingEventDetector(ImuRingBuffer(300))
+        val cfg = SdkConfig()
+        val t0 = 5_000L
+        var corners = 0
+        for (i in 0..15) {
+            val latG = if (i in 1..12) -0.55f else 0f
+            val gyroY = if (i in 1..12) 4.2f else 0f // loose-phone tumble > 2.5 rad/s
+            val out = detector.processSample(t0 + i * 50L, 0f, latG, 1.1f, 0f, gyroY, 0f, 32f, 37.7749, -122.4194, false, false, cfg)
+            corners += out.newEvents.count { it.type == EventType.HARSH_CORNER_LEFT || it.type == EventType.HARSH_CORNER_RIGHT }
+        }
+        assertEquals(0, corners)
+    }
 }

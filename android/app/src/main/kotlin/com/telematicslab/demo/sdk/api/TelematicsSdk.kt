@@ -244,6 +244,7 @@ internal class SdkRuntimeGraph(
 
     private var uiRefreshJob: Job? = null
     private var simJob: Job? = null
+    private var wakeWatchdogJob: Job? = null
     private var startupInitMs: Long = 0L
     private var activeInitializers: List<String> = emptyList()
 
@@ -255,8 +256,10 @@ internal class SdkRuntimeGraph(
     private var maxSpeedMph: Float = 0f
     private var lastTrackLat: Double? = null
     private var lastTrackLon: Double? = null
+    private var lastDistFixMs: Long = 0L
     private var lastTrackSampleMs: Long = 0L
     private var lastCheckpointMs: Long = 0L
+    private var lastFgsNotifMs: Long = 0L
     private var vertGSqSum: Double = 0.0
     private var vertGSampleCount: Long = 0L
     private val tripTrack = ArrayList<TrackPoint>()
@@ -330,13 +333,16 @@ internal class SdkRuntimeGraph(
 
     fun onHostForeground() {
         isUiForeground = true
+        wakeWatchdogJob?.cancel()
+        wakeWatchdogJob = null
         refreshPermissions()
         distractionMonitor.start()
         bridgeServer.start()
         if (!isSimulating) {
             sensorPipeline.startSensors(_state.value.config.fifoBatchLatencyMs)
             sensorPipeline.startLocation()
-            if (_state.value.config.autoDetectEnabled && _state.value.permissions.fineLocationGranted) {
+            sensorPipeline.setGnssStatusListening(true)
+            if (tripFsm.state != TripState.IDLE) {
                 fgsCoordinator.startRecordingService()
             }
         }
@@ -346,13 +352,34 @@ internal class SdkRuntimeGraph(
 
     fun onHostBackground() {
         isUiForeground = false
+        stopUiTicker()
+        bridgeServer.stop()
+        sensorPipeline.setGnssStatusListening(false)
         val currentState = tripFsm.state
-        val autoDetect = _state.value.config.autoDetectEnabled
-        if (currentState == TripState.IDLE && !autoDetect && !isSimulating) {
-            sensorPipeline.stopAll()
-            distractionMonitor.stop()
-            bridgeServer.stop()
-            stopUiTicker()
+        if (currentState == TripState.IDLE && !isSimulating) {
+            dropToDormantIfIdleAndBackground()
+        } else if (!isSimulating) {
+            // Engage hardware Sensor Hub FIFO batching (2000 ms = ~30 AP wakeups/min) while recording screen-off.
+            sensorPipeline.updateBatchLatency(2_000)
+        }
+    }
+
+    private fun dropToDormantIfIdleAndBackground() {
+        if (isUiForeground || tripFsm.state != TripState.IDLE || isSimulating) return
+        wakeWatchdogJob?.cancel()
+        wakeWatchdogJob = null
+        sensorPipeline.stopAll()
+        distractionMonitor.stop()
+        bridgeServer.stop()
+        stopUiTicker()
+        fgsCoordinator.stopRecordingService()
+    }
+
+    private fun armWakeWatchdog() {
+        wakeWatchdogJob?.cancel()
+        wakeWatchdogJob = scope.launch {
+            delay(120_000L)
+            dropToDormantIfIdleAndBackground()
         }
     }
 
@@ -365,10 +392,14 @@ internal class SdkRuntimeGraph(
             PackageManager.PERMISSION_GRANTED
         if (!hasLoc) return
 
-        sensorPipeline.startSensors(cfg.fifoBatchLatencyMs)
+        val batchMs = if (isUiForeground) cfg.fifoBatchLatencyMs else 2_000
+        sensorPipeline.startSensors(batchMs)
         sensorPipeline.startLocation()
+        sensorPipeline.setGnssStatusListening(isUiForeground)
         distractionMonitor.start()
-        startUiTicker()
+        if (isUiForeground) {
+            startUiTicker()
+        }
         if (startFgs && !fgsCoordinator.active) {
             fgsCoordinator.startRecordingService()
         }
@@ -407,12 +438,18 @@ internal class SdkRuntimeGraph(
         homeGeofenceManager.syncRegistration()
         if ((fine || coarse) && isUiForeground && !isSimulating) {
             sensorPipeline.startLocation()
+            sensorPipeline.setGnssStatusListening(true)
         }
     }
 
     fun onHomeGeofenceExited(nowMs: Long) {
         homeDepartureEvaluator.onGeofenceExit(nowMs)
-        ensurePassiveSensorsRunning(startFgs = true)
+        if (_state.value.config.autoDetectEnabled && !isSimulating) {
+            ensurePassiveSensorsRunning(startFgs = true)
+            if (!isUiForeground && tripFsm.state == TripState.IDLE) {
+                armWakeWatchdog()
+            }
+        }
         emitUiStateNow()
     }
 
@@ -424,8 +461,15 @@ internal class SdkRuntimeGraph(
     fun onVehicleActivityTransition(entered: Boolean, nowMs: Long) {
         if (entered) {
             homeDepartureEvaluator.onVehicleActivityEnter(nowMs)
+            if (_state.value.config.autoDetectEnabled && !isSimulating) {
+                ensurePassiveSensorsRunning(startFgs = true)
+                if (!isUiForeground && tripFsm.state == TripState.IDLE) {
+                    armWakeWatchdog()
+                }
+            }
         } else {
             homeDepartureEvaluator.onVehicleActivityExit()
+            dropToDormantIfIdleAndBackground()
         }
     }
 
@@ -454,7 +498,9 @@ internal class SdkRuntimeGraph(
             tripFsm.markFinalized(now)
         }
         powerMonitor.releaseLegacyWakeLock(now)
-        if (!_state.value.config.autoDetectEnabled) {
+        if (!isUiForeground) {
+            dropToDormantIfIdleAndBackground()
+        } else {
             fgsCoordinator.stopRecordingService()
         }
         recordToSave?.let { rec ->
@@ -491,12 +537,16 @@ internal class SdkRuntimeGraph(
         if (!updated.legacyWakeLockEnabled) {
             powerMonitor.releaseLegacyWakeLock()
         }
-        if (updated.autoDetectEnabled) {
+        if (isUiForeground && !isSimulating) {
             sensorPipeline.startSensors(updated.fifoBatchLatencyMs)
             sensorPipeline.startLocation()
             distractionMonitor.start()
+        } else if (!isUiForeground && tripFsm.state == TripState.IDLE) {
+            dropToDormantIfIdleAndBackground()
+        }
+        if (tripFsm.state != TripState.IDLE) {
             fgsCoordinator.startRecordingService()
-        } else if (tripFsm.state == TripState.IDLE) {
+        } else if (!updated.autoDetectEnabled) {
             fgsCoordinator.stopRecordingService()
         }
         policyPrefs.edit()
@@ -1117,17 +1167,24 @@ internal class SdkRuntimeGraph(
                 val maxAcc = if (isLowSpeedMode) 30f else 55f
                 val maxJumpM = if (isLowSpeedMode) 150f else 500f
                 val minStepM = if (isLowSpeedMode && gnss.speedMph < 0.7f) 2.5f else 0.7f
+                val minDistSpeedMph = if (isLowSpeedMode) 0.7f else 1.5f
+                val validFixForDist = gnss.accuracyMeters <= maxAcc
 
-                if (prevLat != null && prevLon != null && gnss.accuracyMeters <= maxAcc) {
+                if (prevLat != null && prevLon != null && validFixForDist && gnss.speedMph >= minDistSpeedMph) {
                     val results = FloatArray(1)
                     Location.distanceBetween(prevLat, prevLon, gnss.lat, gnss.lon, results)
                     val meters = results[0]
-                    if (meters in minStepM..maxJumpM) {
+                    val dtSec = if (lastDistFixMs > 0L) (nowMs - lastDistFixMs) / 1000f else 0f
+                    val plausibleRate = lastDistFixMs == 0L || (dtSec >= 0.4f && meters / dtSec <= 45f)
+                    if (meters in minStepM..maxJumpM && plausibleRate) {
                         tripDistanceMiles += meters / 1609.344f
                     }
                 }
-                lastTrackLat = gnss.lat
-                lastTrackLon = gnss.lon
+                if (validFixForDist) {
+                    lastTrackLat = gnss.lat
+                    lastTrackLon = gnss.lon
+                    lastDistFixMs = nowMs
+                }
 
                 // Guarantee 1 Hz GPS trackpoint capture even if IMU callbacks throttle screen-off
                 if (!isSim) {
@@ -1143,8 +1200,23 @@ internal class SdkRuntimeGraph(
             }
         }
 
+        if (!isSim && fgsCoordinator.active && !isUiForeground && nowMs - lastFgsNotifMs >= 3_000L) {
+            lastFgsNotifMs = nowMs
+            fgsCoordinator.updateNotification(
+                tripFsm.state,
+                gnss.speedMph,
+                tripDistanceMiles,
+                tripEvents.size
+            )
+        }
+
         finalizedRecord?.let { rec ->
             powerMonitor.releaseLegacyWakeLock(nowMs)
+            if (!isUiForeground) {
+                dropToDormantIfIdleAndBackground()
+            } else {
+                fgsCoordinator.stopRecordingService()
+            }
             scope.launch {
                 val updated = repository.saveTrip(rec)
                 _state.update {
@@ -1203,12 +1275,14 @@ internal class SdkRuntimeGraph(
     private fun beginTripSession(nowMs: Long) {
         motionPromptManager.cancelPromptNotification()
         homeDepartureEvaluator.onTripStarted()
+        tripFsm.resetTransitionsForNewTrip()
         currentTripId = UUID.randomUUID().toString().take(8)
         tripStartTimeMs = nowMs
         tripDistanceMiles = 0f
         maxSpeedMph = latestGnss.speedMph
         lastTrackLat = if (latestGnss.hasFix) latestGnss.lat else null
         lastTrackLon = if (latestGnss.hasFix) latestGnss.lon else null
+        lastDistFixMs = 0L
         lastTrackSampleMs = 0L
         lastCheckpointMs = nowMs
         vertGSqSum = 0.0
@@ -1275,19 +1349,8 @@ internal class SdkRuntimeGraph(
     private fun startUiTicker() {
         if (uiRefreshJob?.isActive == true) return
         uiRefreshJob = scope.launch {
-            var notifTick = 0
             while (true) {
                 emitUiStateNow()
-                notifTick++
-                if (fgsCoordinator.active && notifTick % 10 == 0) {
-                    val s = _state.value
-                    fgsCoordinator.updateNotification(
-                        s.tripState,
-                        s.gnss.speedMph,
-                        s.tripDistanceMiles,
-                        s.liveEvents.size
-                    )
-                }
                 delay(66L)
             }
         }

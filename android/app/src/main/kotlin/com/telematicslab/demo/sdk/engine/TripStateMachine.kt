@@ -31,6 +31,16 @@ class TripStateMachine {
     @Synchronized
     fun getTransitions(): List<FsmTransition> = transitions.toList()
 
+    /** Keep only the opening transition of the active trip so fsmLog stays per-trip rather than growing across the whole session. */
+    @Synchronized
+    fun resetTransitionsForNewTrip() {
+        val last = transitions.lastOrNull()
+        transitions.clear()
+        if (last != null && last.to == TripState.RECORDING) {
+            transitions.add(last)
+        }
+    }
+
     @Synchronized
     fun stopPendingRemainingSec(nowMs: Long, stopHysteresisMs: Long): Int {
         if (state != TripState.STOP_PENDING || stopPendingSinceMs <= 0L) return 0

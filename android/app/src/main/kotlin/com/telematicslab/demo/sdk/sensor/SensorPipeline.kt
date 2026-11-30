@@ -57,6 +57,7 @@ class SensorPipeline(
 
     private var sensorsStarted = false
     private var locationStarted = false
+    private var gnssStatusRegistered = false
     private var currentBatchLatencyMs = 0
 
     private val rawAccel = floatArrayOf(0f, 0f, CoordinateFrameMapper.GRAVITY_MS2)
@@ -176,7 +177,22 @@ class SensorPipeline(
 
         try {
             speedArbitrator.reset()
-            if (locationManager.allProviders.contains(LocationManager.GPS_PROVIDER) &&
+            var registeredPrimary = false
+            try {
+                val fusedReq = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1_000L)
+                    .setMinUpdateIntervalMillis(800L)
+                    .setGranularity(Granularity.GRANULARITY_FINE)
+                    .setWaitForAccurateLocation(false)
+                    .build()
+                fusedClient.requestLocationUpdates(fusedReq, fusedCallback, looper)
+                registeredPrimary = true
+            } catch (_: Exception) {
+                registeredPrimary = false
+            }
+
+            // Use raw GPS_PROVIDER only as fallback if Play Services Fused is unavailable (prevents indoor dual-provider ping-pong).
+            if (!registeredPrimary &&
+                locationManager.allProviders.contains(LocationManager.GPS_PROVIDER) &&
                 locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
             ) {
                 locationManager.requestLocationUpdates(
@@ -188,20 +204,11 @@ class SensorPipeline(
                 )
             }
 
-            val fusedReq = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1_000L)
-                .setMinUpdateIntervalMillis(500L)
-                .setGranularity(Granularity.GRANULARITY_FINE)
-                .setWaitForAccurateLocation(false)
-                .build()
-            fusedClient.requestLocationUpdates(fusedReq, fusedCallback, looper)
-
             val lastGps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
             if (lastGps != null) {
                 emitLocation(lastGps, "gps")
             }
 
-            @Suppress("DEPRECATION")
-            locationManager.registerGnssStatusCallback(gnssCallback, handler)
             locationStarted = true
         } catch (_: SecurityException) {
             locationStarted = false
@@ -210,13 +217,36 @@ class SensorPipeline(
         }
     }
 
+    @SuppressLint("MissingPermission")
+    @Synchronized
+    fun setGnssStatusListening(enabled: Boolean) {
+        if (enabled == gnssStatusRegistered) return
+        if (!hasLocationPermission()) {
+            gnssStatusRegistered = false
+            return
+        }
+        try {
+            if (enabled) {
+                ensureThread()
+                @Suppress("DEPRECATION")
+                locationManager.registerGnssStatusCallback(gnssCallback, handler)
+                gnssStatusRegistered = true
+            } else {
+                locationManager.unregisterGnssStatusCallback(gnssCallback)
+                gnssStatusRegistered = false
+            }
+        } catch (_: Exception) {
+            gnssStatusRegistered = false
+        }
+    }
+
     @Synchronized
     fun stopLocation() {
+        setGnssStatusListening(false)
         if (!locationStarted) return
         try {
             locationManager.removeUpdates(gpsListener)
             fusedClient.removeLocationUpdates(fusedCallback)
-            locationManager.unregisterGnssStatusCallback(gnssCallback)
         } catch (_: Exception) {
         }
         locationStarted = false

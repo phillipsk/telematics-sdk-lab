@@ -51,12 +51,12 @@ class LocationSpeedArbitrator {
             0f
         }
 
-        // Distance-over-time fallback when GPS/Fused reports a clean fix without Doppler speed.
-        if ((!hasSpeed || speedMph < 0.1f) && hasLastAccepted && accuracyM in 0.1f..35f) {
+        // Distance-over-time fallback only when provider omits Doppler speed or reports negative invalid speed.
+        if ((!hasSpeed || reportedSpeedMps < 0f) && hasLastAccepted && accuracyM in 0.1f..35f) {
             val dtSec = (nowMs - lastAcceptedMs) / 1000f
             if (dtSec in 0.8f..10.0f) {
                 val meters = HomeDepartureEvaluator.distanceMeters(lastAcceptedLat, lastAcceptedLon, lat, lon)
-                val minDisplacementM = maxOf(6f, accuracyM * 0.6f)
+                val minDisplacementM = maxOf(12f, accuracyM * 1.5f)
                 if (meters > minDisplacementM && meters < 450f) {
                     val derivedMph = (meters / dtSec) * MPS_TO_MPH
                     if (derivedMph <= 95f) {

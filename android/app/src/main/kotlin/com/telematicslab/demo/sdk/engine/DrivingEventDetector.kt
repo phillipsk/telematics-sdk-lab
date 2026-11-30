@@ -122,9 +122,11 @@ class DrivingEventDetector(private val ringBuffer: ImuRingBuffer) {
             )
         }
 
+        val gyroMag = sqrt(gyroX * gyroX + gyroY * gyroY + gyroZ * gyroZ)
+
         updateTracker(
             tracker = cornerLeftTracker,
-            condition = latG <= -config.harshCornerG && speedMph >= 8f,
+            condition = latG <= -config.harshCornerG && speedMph >= 8f && gyroMag <= 2.5f,
             magnitude = abs(latG),
             nowMs = nowMs,
             minDurationMs = 450L,
@@ -139,7 +141,7 @@ class DrivingEventDetector(private val ringBuffer: ImuRingBuffer) {
 
         updateTracker(
             tracker = cornerRightTracker,
-            condition = latG >= config.harshCornerG && speedMph >= 8f,
+            condition = latG >= config.harshCornerG && speedMph >= 8f && gyroMag <= 2.5f,
             magnitude = abs(latG),
             nowMs = nowMs,
             minDurationMs = 450L,
@@ -197,7 +199,6 @@ class DrivingEventDetector(private val ringBuffer: ImuRingBuffer) {
             )
         }
 
-        val gyroMag = sqrt(gyroX * gyroX + gyroY * gyroY + gyroZ * gyroZ)
         val activePending = pendingImpact
         if (activePending == null && rawTotalG >= config.impactThresholdG && nowMs - lastImpactTriggerMs >= 5_000L) {
             lastImpactTriggerMs = nowMs
