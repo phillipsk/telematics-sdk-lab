@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 
-async function startTestServer() {
+async function startTestServer(overrides = {}) {
   const { createWorkbenchServer } = await import('../server.mjs');
   const tmpData = await fs.mkdtemp(path.join(os.tmpdir(), 'wb-test-'));
   const server = createWorkbenchServer({
@@ -13,7 +13,8 @@ async function startTestServer() {
     gcsBucket: '',
     passcode: 'TestPass-123',
     sessionSecret: 'a'.repeat(64),
-    shutdownAtIso: '2030-01-01T00:00:00Z'
+    shutdownAtIso: '2030-01-01T00:00:00Z',
+    ...overrides
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();
@@ -269,6 +270,101 @@ test('remote config GET/PUT enforces auth and persists validated feature flags',
     const persisted = await refetch.json();
     assert.equal(persisted.version, 2);
     assert.equal(persisted.autoStartVerifyMph, 15);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(tmpData, { recursive: true, force: true });
+  }
+});
+
+test('publicReadOnly mode opens GET UI/trips/config while protecting PUT and DELETE', async () => {
+  const { server, baseUrl, tmpData } = await startTestServer({ publicReadOnly: true });
+  try {
+    const homeRes = await fetch(`${baseUrl}/`);
+    assert.equal(homeRes.status, 200);
+    const homeHtml = await homeRes.text();
+    assert.ok(homeHtml.includes('Telematics SDK Workbench'));
+
+    const listEmpty = await fetch(`${baseUrl}/api/trips`);
+    assert.equal(listEmpty.status, 200);
+    assert.deepEqual(await listEmpty.json(), []);
+
+    const cfgGet = await fetch(`${baseUrl}/api/config`);
+    assert.equal(cfgGet.status, 200);
+
+    const tripPayload = {
+      id: 'ro01',
+      tripLabel: 'Read-Only Demo Drive',
+      seatRole: 'DRIVER',
+      transportMode: 'CAR',
+      avgVertRmsG: 0.031,
+      startTimeMs: 1795730000000,
+      endTimeMs: 1795730600000,
+      durationSec: 600,
+      distanceMiles: 5.2,
+      maxSpeedMph: 52.0,
+      score: { overall: 96 },
+      events: [],
+      track: [
+        { es: 0, ts: 1795730000000, lat: 37.7749, lon: -122.4194, sp: 25, br: 90, ac: 4, sat: 12, lg: 0.01, lt: 0.0, vt: 0.03, rt: 1.0 }
+      ]
+    };
+
+    const unauthPutTrip = await fetch(`${baseUrl}/api/trips/ro01`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(tripPayload)
+    });
+    assert.equal(unauthPutTrip.status, 401);
+
+    const unauthDelTrip = await fetch(`${baseUrl}/api/trips/ro01`, { method: 'DELETE' });
+    assert.equal(unauthDelTrip.status, 401);
+
+    const unauthPutCfg = await fetch(`${baseUrl}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoStartVerifyMph: 20 })
+    });
+    assert.equal(unauthPutCfg.status, 401);
+
+    const phoneUpload = await fetch(`${baseUrl}/api/trips/ro01`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'X-Workbench-Passcode': 'TestPass-123' },
+      body: JSON.stringify(tripPayload)
+    });
+    assert.equal(phoneUpload.status, 200);
+
+    const listAfter = await fetch(`${baseUrl}/api/trips`);
+    assert.equal(listAfter.status, 200);
+    const listData = await listAfter.json();
+    assert.equal(listData.length, 1);
+    assert.equal(listData[0].id, 'ro01');
+
+    const getOne = await fetch(`${baseUrl}/api/trips/ro01`);
+    assert.equal(getOne.status, 200);
+    const oneData = await getOne.json();
+    assert.equal(oneData.tripLabel, 'Read-Only Demo Drive');
+
+    const getCsv = await fetch(`${baseUrl}/api/trips/ro01/download?format=csv`);
+    assert.equal(getCsv.status, 200);
+    assert.ok((await getCsv.text()).includes('Read-Only Demo Drive'));
+
+    const unlockRes = await fetch(`${baseUrl}/?unlock=TestPass-123`, { redirect: 'manual' });
+    assert.equal(unlockRes.status, 302);
+    const cookie = unlockRes.headers.get('set-cookie').split(';')[0];
+    assert.ok(cookie.startsWith('workbench_session='));
+
+    const adminPutCfg = await fetch(`${baseUrl}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ autoStartVerifyMph: 14 })
+    });
+    assert.equal(adminPutCfg.status, 200);
+
+    const adminDel = await fetch(`${baseUrl}/api/trips/ro01`, {
+      method: 'DELETE',
+      headers: { Cookie: cookie }
+    });
+    assert.equal(adminDel.status, 200);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(tmpData, { recursive: true, force: true });

@@ -865,6 +865,7 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch)
       });
+      if (res.status === 401) throw new Error('Read-only demo mode — open with admin unlock link to publish.');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const saved = await res.json();
       $('remoteConfigVerPill').textContent = `v${saved.version}`;

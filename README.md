@@ -2,10 +2,8 @@
 
 An original, standalone Android smartphone telematics SDK, Jetpack Compose sensor lab application, and split-screen HTML5/Node interactive workbench built to validate mobile sensor fusion, trip detection, crash classification, and multi-platform telemetry sync end-to-end.
 
-> **Live Cloud Workbench (Temporary Demo Access):**
-> - **URL:** https://telematics-sdk-workbench-687901748717.us-central1.run.app
-> - **One-Click Unlock:** https://telematics-sdk-workbench-687901748717.us-central1.run.app/?unlock=DriveLab-2026!
-> - **Temporary Passcode:** `DriveLab-2026!` *(public demo access to inspect synced multi-device trips & replay charts; scheduled for removal/rotation next week)*
+> **Live Cloud Workbench (Public Read-Only Demo):**
+> - **URL:** https://telematics-sdk-workbench-687901748717.us-central1.run.app *(no passcode required to browse synced multi-device trips, interactive replay charts, and JSON/CSV/GPX downloads; write/delete/config endpoints remain passcode-authenticated)*
 >
 > **Companion iOS Repository:** Native SwiftUI + `CoreLocation` + `CoreMotion` + `MapKit` edition maintained in [phillipsk/telematics-sdk-ios](https://github.com/phillipsk/telematics-sdk-ios).
 

@@ -599,7 +599,8 @@ export function createWorkbenchServer({
   gcsBucket = process.env.GCS_BUCKET || '',
   passcode = process.env.WORKBENCH_PASSCODE || '',
   sessionSecret = process.env.WORKBENCH_SESSION_SECRET || '',
-  shutdownAtIso = process.env.SHUTDOWN_AT_ISO || DEFAULT_SHUTDOWN_AT_ISO
+  shutdownAtIso = process.env.SHUTDOWN_AT_ISO || DEFAULT_SHUTDOWN_AT_ISO,
+  publicReadOnly = String(process.env.PUBLIC_READ_ONLY || '').toLowerCase() === 'true'
 } = {}) {
   const effectiveSecret = sessionSecret || crypto.randomBytes(32).toString('hex');
   const shutdownMs = Date.parse(shutdownAtIso);
@@ -610,6 +611,10 @@ export function createWorkbenchServer({
     const headerCode = String(req.headers['x-workbench-passcode'] || '');
     if (headerCode && timingSafeStringEqual(headerCode, passcode)) return true;
     return verifySessionCookie(req.headers.cookie, effectiveSecret, nowMs);
+  }
+
+  function isReadAuthorized(req, nowMs) {
+    return publicReadOnly || isAuthorized(req, nowMs);
   }
 
   return http.createServer(async (req, res) => {
@@ -668,7 +673,8 @@ export function createWorkbenchServer({
 
     // Remote SDK Feature Flags & Config API
     if (normalizedPath === '/api/config') {
-      if (!isAuthorized(req, nowMs)) {
+      const isConfigRead = method === 'GET' || method === 'HEAD';
+      if (!(isConfigRead ? isReadAuthorized(req, nowMs) : isAuthorized(req, nowMs))) {
         res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Unauthorized' }));
         return;
@@ -705,7 +711,8 @@ export function createWorkbenchServer({
 
     // Cloud Trip API routes
     if (normalizedPath.startsWith('/api/trips')) {
-      if (!isAuthorized(req, nowMs)) {
+      const isTripsRead = method === 'GET' || method === 'HEAD';
+      if (!(isTripsRead ? isReadAuthorized(req, nowMs) : isAuthorized(req, nowMs))) {
         res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Unauthorized' }));
         return;
@@ -817,7 +824,7 @@ export function createWorkbenchServer({
       return;
     }
 
-    if (!isAuthorized(req, nowMs)) {
+    if (!isReadAuthorized(req, nowMs)) {
       res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
       if (method === 'HEAD') {
         res.end();
@@ -838,7 +845,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     gcsBucket: process.env.GCS_BUCKET || '',
     passcode: process.env.WORKBENCH_PASSCODE || '',
     sessionSecret: process.env.WORKBENCH_SESSION_SECRET || '',
-    shutdownAtIso: process.env.SHUTDOWN_AT_ISO || DEFAULT_SHUTDOWN_AT_ISO
+    shutdownAtIso: process.env.SHUTDOWN_AT_ISO || DEFAULT_SHUTDOWN_AT_ISO,
+    publicReadOnly: String(process.env.PUBLIC_READ_ONLY || '').toLowerCase() === 'true'
   });
   server.listen(port, '0.0.0.0', () => {
     console.log(`Telematics Workbench listening on port ${port}`);
